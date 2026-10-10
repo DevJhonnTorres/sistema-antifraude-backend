@@ -1,13 +1,6 @@
-import 'dotenv/config';
-import cors from 'cors';
-import express from 'express';
+import { app } from './app.js';
+import { env } from './config/env.js';
 
-const app = express();
-const PORT = process.env.PORT || 3000;
-
-app.use(cors());
-app.use(express.json());
-
-app.get('/api/health', (_req, res) => res.json({ status: 'ok' }));
-
-app.listen(PORT, () => console.log(`Servidor en http://localhost:${PORT}`));
+app.listen(env.port, () => {
+  console.log(`API escuchando en http://localhost:${env.port}/api`);
+});
