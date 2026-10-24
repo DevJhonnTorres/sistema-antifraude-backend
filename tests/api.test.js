@@ -1,69 +1,49 @@
 import assert from 'node:assert/strict';
-import { afterEach, describe, mock, test } from 'node:test';
+import { describe, test } from 'node:test';
 import request from 'supertest';
-import { app } from '../src/app.js';
-import { limpiarCache } from '../src/services/personajes.service.js';
 
-describe('API', () => {
-  afterEach(() => {
-    mock.restoreAll();
-    limpiarCache();
-  });
+// las variables se ponen antes de cargar la app, para que la config las lea
+process.env.ADMIN_PASSWORD = 'clave-de-prueba';
+const { app } = await import('../src/app.js');
 
-  test('GET /api/health', async () => {
+const UUID = '3f1c2b7e-8a4d-4c1e-9b2a-1d2e3f4a5b6c';
+
+describe('API sin base de datos', () => {
+  test('GET /api/health responde ok', async () => {
     const res = await request(app).get('/api/health');
     assert.equal(res.status, 200);
     assert.deepEqual(res.body, { status: 'ok' });
   });
 
-  test('GET /api/cartas devuelve las 20 cartas', async () => {
-    const res = await request(app).get('/api/cartas');
-    assert.equal(res.status, 200);
-    assert.equal(res.body.length, 20);
-    assert.ok(res.body[0].nombre);
-  });
-
-  test('GET /api/cartas filtra por rareza', async () => {
-    const res = await request(app).get('/api/cartas?rareza=epica');
-    assert.ok(res.body.length > 0);
-    assert.ok(res.body.every((c) => c.rareza === 'Epica'));
-  });
-
-  test('GET /api/cartas/:id', async () => {
-    assert.equal((await request(app).get('/api/cartas/1')).body.nombre, 'Caballero');
-    assert.equal((await request(app).get('/api/cartas/999')).status, 404);
-  });
-
-  test('GET /api/perfil', async () => {
-    const res = await request(app).get('/api/perfil');
-    assert.equal(res.status, 200);
-    assert.equal(res.body.foto, '/img/juan-vallejo.jpg');
-    assert.equal(res.body.experiencia.length, 3);
-  });
-
-  test('GET /api/personajes usa la API externa y la cachea', async () => {
-    const personajes = [
-      { name: 'Harry Potter', image: 'harry.jpg' },
-      { name: 'Sin foto', image: '' },
-    ];
-    const fetchMock = mock.method(globalThis, 'fetch', async () => Response.json(personajes));
-
-    const todos = await request(app).get('/api/personajes');
-    assert.equal(todos.body.length, 2);
-
-    const conImagen = await request(app).get('/api/personajes?conImagen=true');
-    assert.deepEqual(conImagen.body.map((p) => p.name), ['Harry Potter']);
-
-    assert.equal(fetchMock.mock.callCount(), 1);
-  });
-
-  test('GET /api/personajes responde 502 si la API externa falla', async () => {
-    mock.method(globalThis, 'fetch', async () => new Response('', { status: 500 }));
-    const res = await request(app).get('/api/personajes');
-    assert.equal(res.status, 502);
-  });
-
   test('ruta inexistente responde 404', async () => {
     assert.equal((await request(app).get('/api/nada')).status, 404);
+  });
+
+  test('las rutas de admin piden token', async () => {
+    const res = await request(app).get('/api/admin/encuestas');
+    assert.equal(res.status, 401);
+  });
+
+  test('un token falso no entra a admin', async () => {
+    const res = await request(app).get('/api/admin/auditoria').set('Authorization', 'Bearer falso');
+    assert.equal(res.status, 401);
+  });
+
+  test('clave de admin incorrecta responde 401', async () => {
+    const res = await request(app).post('/api/auth/admin').send({ password: 'mal' });
+    assert.equal(res.status, 401);
+  });
+
+  test('votar con un votante_id invalido responde 400', async () => {
+    const res = await request(app).post(`/api/encuestas/${UUID}/votar`).send({ votante_id: 'no-es-uuid', respuestas: [] });
+    assert.equal(res.status, 400);
+  });
+
+  test('el limite de peticiones corta los intentos seguidos', async () => {
+    let ultimo;
+    for (let i = 0; i < 21; i += 1) {
+      ultimo = await request(app).post('/api/auth/admin').send({ password: 'mal' });
+    }
+    assert.equal(ultimo.status, 429);
   });
 });
