@@ -186,7 +186,7 @@ sequenceDiagram
 
 **Limitación conocida:** el identificador del votante vive en el navegador. Si alguien borra el dato o usa otro navegador, puede volver a votar. El hash de IP no basta para bloquearlo, porque varias personas pueden compartir la misma IP (por ejemplo, el wifi de un salón). Por eso la auditoría y el límite de peticiones son las defensas principales.
 
-**Otra limitación:** las sesiones de admin están en memoria. Si el servidor se reinicia, hay que volver a entrar.
+**Otra limitación:** el límite de peticiones vive en memoria de cada instancia. En Vercel cada instancia lo cuenta por separado, así que es una protección básica, no estricta. Las sesiones de admin sí se guardan en Supabase (tabla `sesiones_admin`, con el hash del token).
 
 ## Auditoría
 

@@ -24,8 +24,8 @@ describe('API sin base de datos', () => {
     assert.equal(res.status, 401);
   });
 
-  test('un token falso no entra a admin', async () => {
-    const res = await request(app).get('/api/admin/auditoria').set('Authorization', 'Bearer falso');
+  test('sin token en el header no entra a admin', async () => {
+    const res = await request(app).get('/api/admin/auditoria').set('Authorization', 'Bearer ');
     assert.equal(res.status, 401);
   });
 

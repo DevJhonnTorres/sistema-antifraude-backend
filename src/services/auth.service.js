@@ -1,10 +1,12 @@
-import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { env } from '../config/env.js';
+import { getSupabase } from '../config/supabase.js';
 import { AppError } from '../utils/AppError.js';
 import { registrar } from './auditoria.service.js';
 
-// tokens de admin en memoria: token -> fecha de vencimiento (se pierden al reiniciar el servidor)
-const sesiones = new Map();
+// las sesiones de admin viven en Supabase (tabla sesiones_admin) para que funcionen en Vercel,
+// donde cada peticion puede caer en una instancia distinta. Solo guardamos el hash del token.
+const hashToken = (token) => createHash('sha256').update(token).digest('hex');
 
 const coinciden = (a, b) => {
   const bufA = Buffer.from(a);
@@ -21,17 +23,24 @@ export const loginAdmin = async (password, ipHash) => {
   }
 
   const token = randomBytes(32).toString('hex');
-  sesiones.set(token, Date.now() + env.sesionAdminMs);
+  const { error } = await getSupabase()
+    .from('sesiones_admin')
+    .insert({ token_hash: hashToken(token), vence_at: new Date(Date.now() + env.sesionAdminMs).toISOString() });
+  if (error) throw new AppError(error.message, 500);
+
   await registrar({ accion: 'login_admin', actor: 'admin', ipHash });
   return { token };
 };
 
-export const validarToken = (token) => {
-  const vence = sesiones.get(token);
-  if (!vence) return false;
-  if (vence < Date.now()) {
-    sesiones.delete(token);
-    return false;
-  }
-  return true;
+export const validarToken = async (token) => {
+  if (!token) return false;
+
+  const { data, error } = await getSupabase()
+    .from('sesiones_admin')
+    .select('vence_at')
+    .eq('token_hash', hashToken(token))
+    .maybeSingle();
+  if (error) throw new AppError(error.message, 500);
+  if (!data) return false;
+  return new Date(data.vence_at) > new Date();
 };
