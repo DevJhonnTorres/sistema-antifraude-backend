@@ -1,4 +1,4 @@
-import { getSupabase } from '../config/supabase.js';
+import { consultar, enTransaccion } from '../config/db.js';
 import { AppError } from '../utils/AppError.js';
 import { registrar } from './auditoria.service.js';
 import { obtenerEncuesta } from './encuestas.service.js';
@@ -48,25 +48,26 @@ export const votar = async (encuestaId, { votante_id, respuestas } = {}, ipHash)
   const motivoRechazo = validarRespuestas(encuesta.preguntas, respuestas);
   if (motivoRechazo) await rechazar(motivoRechazo, 400);
 
-  // la base tambien impide dos votos del mismo votante (unique en votos)
-  const db = getSupabase();
-  const { data: voto, error: errorVoto } = await db
-    .from('votos')
-    .insert({ encuesta_id: encuesta.id, votante_id, ip_hash: ipHash })
-    .select('id')
-    .single();
-
-  if (errorVoto) {
-    if (errorVoto.code === '23505') await rechazar('Ya votaste en esta encuesta', 409);
-    throw new AppError(errorVoto.message, 500);
-  }
-
-  const filas = respuestas.map((r) => ({ voto_id: voto.id, pregunta_id: r.pregunta_id, opcion: r.opcion }));
-  const { error: errorRespuestas } = await db.from('respuestas').insert(filas);
-  if (errorRespuestas) {
-    // si falla guardar las respuestas, borramos el voto para que pueda intentarlo otra vez
-    await db.from('votos').delete().eq('id', voto.id);
-    throw new AppError(errorRespuestas.message, 500);
+  // voto y respuestas se guardan juntos; la base tambien impide dos votos del mismo votante (unique en votos)
+  let voto;
+  try {
+    voto = await enTransaccion(async (db) => {
+      const { rows: [nuevo] } = await db.query(
+        'insert into votos (encuesta_id, votante_id, ip_hash) values ($1, $2, $3) returning id',
+        [encuesta.id, votante_id, ipHash],
+      );
+      for (const r of respuestas) {
+        await db.query('insert into respuestas (voto_id, pregunta_id, opcion) values ($1, $2, $3)', [
+          nuevo.id,
+          r.pregunta_id,
+          r.opcion,
+        ]);
+      }
+      return nuevo;
+    });
+  } catch (err) {
+    if (err.code === '23505') await rechazar('Ya votaste en esta encuesta', 409);
+    throw err;
   }
 
   await registrar({
@@ -84,13 +85,16 @@ export const votar = async (encuestaId, { votante_id, respuestas } = {}, ipHash)
 
 export const obtenerResultados = async (encuestaId) => {
   const encuesta = await obtenerEncuesta(encuestaId);
-  const db = getSupabase();
 
-  const [{ count, error: errorTotal }, { data: respuestas, error: errorRespuestas }] = await Promise.all([
-    db.from('votos').select('id', { count: 'exact', head: true }).eq('encuesta_id', encuestaId),
-    db.from('respuestas').select('pregunta_id, opcion, votos!inner(encuesta_id)').eq('votos.encuesta_id', encuestaId),
+  const [[{ total }], respuestas] = await Promise.all([
+    consultar('select count(*)::int as total from votos where encuesta_id = $1', [encuestaId]),
+    consultar(
+      `select r.pregunta_id, r.opcion from respuestas r
+       join votos v on v.id = r.voto_id
+       where v.encuesta_id = $1`,
+      [encuestaId],
+    ),
   ]);
-  if (errorTotal || errorRespuestas) throw new AppError((errorTotal || errorRespuestas).message, 500);
 
   // cuenta cuantas veces se eligio cada opcion de cada pregunta
   const conteo = {};
@@ -102,7 +106,7 @@ export const obtenerResultados = async (encuestaId) => {
   return {
     id: encuesta.id,
     titulo: encuesta.titulo,
-    total_votos: count ?? 0,
+    total_votos: total,
     preguntas: encuesta.preguntas.map((pregunta) => ({
       id: pregunta.id,
       texto: pregunta.texto,

@@ -1,6 +1,6 @@
 # sistema-antifraude-backend
 
-API REST en Node.js + Express para un sistema de **encuestas anti-fraude con auditoría**. Guarda los datos en Supabase (PostgreSQL) y la consume el frontend [sistema-antifraude-front-](https://github.com/DevJhonnTorres/sistema-antifraude-front-).
+API REST en Node.js + Express para un sistema de **encuestas anti-fraude con auditoría**. Guarda los datos en PostgreSQL (base administrada de DigitalOcean) y la consume el frontend [sistema-antifraude-front-](https://github.com/DevJhonnTorres/sistema-antifraude-front-).
 
 Hay dos tipos de usuario:
 
@@ -11,12 +11,12 @@ Hay dos tipos de usuario:
 
 ```bash
 npm install
-cp .env.example .env   # y llena SUPABASE_URL, SUPABASE_SERVICE_KEY y ADMIN_PASSWORD
+cp .env.example .env   # y llena DATABASE_URL y ADMIN_PASSWORD
 npm run dev            # http://localhost:3000/api
 npm test
 ```
 
-Antes de usarlo, ejecuta `supabase/schema.sql` en el **SQL Editor** de Supabase para crear las tablas.
+Antes de usarlo, ejecuta `db/schema.sql` en la base (por ejemplo desde el SQL Editor de DBeaver) para crear las tablas.
 
 ## Variables de entorno
 
@@ -24,8 +24,8 @@ Antes de usarlo, ejecuta `supabase/schema.sql` en el **SQL Editor** de Supabase 
 | --- | --- |
 | `PORT` | Puerto del servidor (3000 por defecto) |
 | `CORS_ORIGIN` | Origen del front permitido (`http://localhost:5173`) |
-| `SUPABASE_URL` | URL del proyecto de Supabase |
-| `SUPABASE_SERVICE_KEY` | Service key. **Solo en el backend**, nunca en el front ni en el repo |
+| `DATABASE_URL` | Cadena de conexión de PostgreSQL. **Solo en el backend**, nunca en el front ni en el repo |
+| `DATABASE_CA_CERT` | Opcional: certificado CA de DigitalOcean para verificar el servidor |
 | `ADMIN_PASSWORD` | Clave para entrar a la vista de admin |
 | `HASH_SALT` | Sal para guardar la IP como hash |
 | `SESION_ADMIN_MS` | Duración de la sesión de admin |
@@ -52,7 +52,7 @@ Las rutas de admin llevan el header `Authorization: Bearer <token>`.
 
 ```
 ├── src/
-│   ├── config/        # env.js (variables) y supabase.js (cliente)
+│   ├── config/        # env.js (variables) y db.js (conexión a PostgreSQL)
 │   ├── routes/        # index.js (público) y admin.routes.js (admin)
 │   ├── controllers/   # Recibe la petición y responde
 │   ├── services/      # Reglas: encuestas, votos, auth y auditoría
@@ -60,8 +60,8 @@ Las rutas de admin llevan el header `Authorization: Bearer <token>`.
 │   ├── utils/         # AppError y hashIp
 │   ├── app.js         # Configuración de Express
 │   └── server.js      # Arranque del servidor
-├── supabase/
-│   └── schema.sql     # Tablas, restricciones y RLS
+├── db/
+│   └── schema.sql     # Tablas y restricciones
 └── tests/             # node:test + supertest
 ```
 
@@ -149,7 +149,7 @@ Cada intento queda en `AUDITORIA`, aceptado o rechazado, con el motivo.
 sequenceDiagram
     participant A as Admin (front)
     participant API as Backend
-    participant DB as Supabase
+    participant DB as PostgreSQL
 
     A->>API: POST /api/auth/admin {password}
     API->>API: Límite de peticiones por IP
@@ -181,12 +181,12 @@ sequenceDiagram
 | Solo se vota en encuestas activas | `obtenerEncuesta` con `soloActiva` |
 | Límite de intentos por IP | `limitarPeticiones` en `routes/index.js` (login y votos) |
 | La IP no se guarda en claro | `hashIp` (SHA-256 con sal) |
-| El front no puede leer ni escribir la base directamente | RLS activado sin políticas en `schema.sql` |
+| El front no puede leer ni escribir la base directamente | Solo el backend tiene la cadena de conexión (`DATABASE_URL`) |
 | Todo intento queda registrado | `registrar` en `services/auditoria.service.js` |
 
 **Limitación conocida:** el identificador del votante vive en el navegador. Si alguien borra el dato o usa otro navegador, puede volver a votar. El hash de IP no basta para bloquearlo, porque varias personas pueden compartir la misma IP (por ejemplo, el wifi de un salón). Por eso la auditoría y el límite de peticiones son las defensas principales.
 
-**Otra limitación:** el límite de peticiones vive en memoria de cada instancia. En Vercel cada instancia lo cuenta por separado, así que es una protección básica, no estricta. Las sesiones de admin sí se guardan en Supabase (tabla `sesiones_admin`, con el hash del token).
+**Otra limitación:** el límite de peticiones vive en memoria de cada instancia. En Vercel cada instancia lo cuenta por separado, así que es una protección básica, no estricta. Las sesiones de admin sí se guardan en la base (tabla `sesiones_admin`, con el hash del token).
 
 ## Auditoría
 

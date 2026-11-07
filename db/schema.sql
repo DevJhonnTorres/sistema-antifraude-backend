@@ -1,5 +1,5 @@
--- Esquema del sistema de encuestas anti-fraude con auditoria.
--- Pegarlo en Supabase > SQL Editor y ejecutarlo una vez.
+-- Esquema del sistema de encuestas anti-fraude con auditoria (PostgreSQL 13 o mas nuevo).
+-- Abrir la base de DigitalOcean en DBeaver (SQL Editor) y ejecutarlo una vez.
 
 create table encuestas (
   id uuid primary key default gen_random_uuid(),
@@ -48,9 +48,8 @@ create table auditoria (
   detalle jsonb not null default '{}'
 );
 
--- sin politicas: el cliente anonimo no puede leer ni escribir; solo el backend (service key) entra
-alter table encuestas enable row level security;
-alter table preguntas enable row level security;
-alter table votos enable row level security;
-alter table respuestas enable row level security;
-alter table auditoria enable row level security;
+-- sesiones de admin: se guarda el hash del token, nunca el token
+create table sesiones_admin (
+  token_hash text primary key,
+  vence_at timestamptz not null
+);
