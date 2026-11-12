@@ -1,201 +1,162 @@
 # sistema-antifraude-backend
 
-API REST en Node.js + Express para un sistema de **encuestas anti-fraude con auditoría**. Guarda los datos en Supabase (PostgreSQL) y la consume el frontend [sistema-antifraude-front-](https://github.com/DevJhonnTorres/sistema-antifraude-front-).
+API REST en **Node.js + Express + TypeScript (estricto, sin `any`)** para el proyecto **#18 – Sistema de Encuestas Anti-Fraude con Auditoría**: huella de dispositivo (Canvas, WebGL, red), validación CIDR, tokens criptográficos de un solo uso y tabulación atómica serializable. La consume el frontend [sistema-antifraude-front-](https://github.com/DevJhonnTorres/sistema-antifraude-front-).
 
-Hay dos tipos de usuario:
-
-- **Votante:** no tiene cuenta. Ve las encuestas activas y vota una sola vez por encuesta.
-- **Admin:** entra con una clave. Crea, abre, cierra y elimina encuestas, ve resultados y la auditoría.
-
-## Uso
+## Puesta en marcha
 
 ```bash
 npm install
-cp .env.example .env   # y llena SUPABASE_URL, SUPABASE_SERVICE_KEY y ADMIN_PASSWORD
-npm run dev            # http://localhost:3000/api
-npm test
+cp .env.example .env          # llena DATABASE_URL, JWT_SECRET, HASH_SALT, ADMIN_EMAIL y ADMIN_PASSWORD
+createdb antifraude           # o desde DBeaver: crear base "antifraude"
+npm run migrar                # aplica migrations/*.sql y crea el superadmin inicial
+npm run dev                   # http://localhost:3000/api
 ```
 
-Antes de usarlo, ejecuta `supabase/schema.sql` en el **SQL Editor** de Supabase para crear las tablas.
-
-## Variables de entorno
-
-| Variable | Para qué |
+| Script | Para qué |
 | --- | --- |
-| `PORT` | Puerto del servidor (3000 por defecto) |
-| `CORS_ORIGIN` | Origen del front permitido (`http://localhost:5173`) |
-| `SUPABASE_URL` | URL del proyecto de Supabase |
-| `SUPABASE_SERVICE_KEY` | Service key. **Solo en el backend**, nunca en el front ni en el repo |
-| `ADMIN_PASSWORD` | Clave para entrar a la vista de admin |
-| `HASH_SALT` | Sal para guardar la IP como hash |
-| `SESION_ADMIN_MS` | Duración de la sesión de admin |
+| `npm run dev` | Servidor con recarga automática (tsx) |
+| `npm run build` / `npm start` | Compila a `dist/` y lo ejecuta |
+| `npm run typecheck` | Revisión de tipos estricta |
+| `npm run migrar` | Migraciones versionadas (idempotente) |
+| `npm run crear-admin -- <email> <clave> <superadmin\|admin\|auditor> "<nombre>"` | Crea administradores |
+| `npm test` | 59 pruebas: unitarias + integración contra PostgreSQL (base `antifraude_test`) |
+| `npm run test:unit` | Solo las unitarias (no necesitan base de datos) |
+| `npm run format` | Prettier |
+
+Las pruebas de integración usan una base aparte (`antifraude_test`, o `TEST_DATABASE_URL`), la vacían y la migran desde cero. Si no hay PostgreSQL disponible se omiten.
+
+## Cómo se cumple cada lineamiento
+
+| Lineamiento | Implementación | Dónde |
+| --- | --- | --- |
+| Doble token | Access JWT de 15 min en el body (el front lo guarda solo en memoria) + Refresh aleatorio en cookie `HttpOnly; SameSite=Strict; Secure; Path=/api/auth` | `services/auth.service.ts`, `controllers/auth.controller.ts` |
+| Refresh rotativo | Cada `/auth/refresh` revoca el token usado y entrega uno nuevo. Reusar uno ya rotado revoca toda la familia (detección de robo) | `auth.service.ts → refrescar` |
+| Revocación de sesiones concurrentes | Un login nuevo cierra las sesiones anteriores del admin; `/auth/logout-todas` cierra todas; el access token deja de servir al instante porque se valida su sesión | `sesiones.repository.ts`, `middlewares/autenticacion.ts` |
+| RBAC/ABAC + propiedad del recurso | Matriz de permisos por rol + middleware que carga la encuesta y verifica que sea del admin (o que su rol vea todas) | `domain/permisos.ts`, `middlewares/autenticacion.ts` |
+| Hashing | bcrypt (costo 12) y comparación con hash de relleno para no revelar qué correos existen | `auth.service.ts` |
+| Validación, XSS, SQLi | Zod en cada entrada (rechaza `<` y `>`), consultas 100 % parametrizadas, `helmet`, límite de 50 kB por cuerpo | `schemas/index.ts`, `repositories/*` |
+| Rate limiting | Por IP y por tipo (login, refresh, votos) con `Retry-After` | `middlewares/limitarPeticiones.ts` |
+| Arquitectura limpia | Controladores → Servicios → Repositorios; los servicios dependen de interfaces (`domain/puertos.ts`) y todo se conecta en `contenedor.ts` (inversión de dependencias) | `src/` |
+| Migraciones versionadas | `migrations/NNN_*.sql` + tabla `schema_migrations` con checksum; cada migración en su transacción | `database/migrar.ts` |
+| Transacciones ACID | Voto en `SERIALIZABLE` con reintento automático ante conflicto (40001) | `config/db.ts`, `services/votos.service.ts` |
+| Bloqueo pesimista | `SELECT … FOR UPDATE` del token de voto y de la sesión al refrescar | `tokensVoto.repository.ts`, `sesiones.repository.ts` |
+| Bloqueo optimista | Columna `version` en encuestas; abrir/cerrar exige la versión vista → 409 `CONFLICTO_VERSION` | `encuestas.repository.ts → cambiarEstado` |
+| Manejo global de excepciones | Un solo manejador: Zod → 400 con detalle, `AppError` → su código, el resto → 500 genérico | `middlewares/errores.ts` |
+| Logs estructurados + `x-correlation-id` | JSON por línea con el correlation-id de la petición (se acepta el del cliente o se genera) | `middlewares/correlationId.ts`, `utils/logger.ts` |
+| Colas en memoria | Auditoría y limpieza de tokens/sesiones vencidas en una cola con reintentos exponenciales | `utils/cola.ts` |
+| **#18 Fingerprinting** | El front calcula SHA-256 de Canvas + WebGL + entorno; el back le suma la red (hash de IP y de segmento /24 o /64). Una huella = un voto por encuesta (`unique`) | `services/votos.service.ts`, front `services/huella.ts` |
+| **#18 Validación CIDR** | Algoritmo propio IPv4/IPv6 con BigInt. Por encuesta (`redes_permitidas`) y global (`CIDR_BLOQUEADOS`) | `utils/cidr.ts` |
+| **#18 Tokens de un solo uso** | 256 bits aleatorios, guardados como hash, ligados a la huella, vencen en 10 min, se marcan usados dentro de la transacción | `tokensVoto.repository.ts` |
+| **#18 Tabulación atómica serializable** | `total_votos` y `conteo_opciones` se suman en la misma transacción `SERIALIZABLE` del voto. Probado con 25 votos simultáneos | `votos.service.ts → votar` |
+| **#18 Auditoría** | Bitácora encadenada con SHA-256 (cada registro guarda el hash del anterior), trigger que impide `UPDATE`/`DELETE` y endpoint de verificación | `domain/cadenaAuditoria.ts`, `migrations/001` |
+| Puntaje de riesgo | Webdriver, sin canvas/WebGL, user-agent de bot o ráfagas desde la misma red suman puntos; ≥ 60 se rechaza | `domain/antifraude.ts` |
 
 ## Endpoints
 
 | Método | Ruta | Quién | Descripción |
 | --- | --- | --- | --- |
-| GET | `/api/health` | Público | Estado del servidor |
-| POST | `/api/auth/admin` | Público | Login de admin. Devuelve un `token` |
-| GET | `/api/encuestas` | Votante | Encuestas activas con sus preguntas |
-| GET | `/api/encuestas/:id` | Votante | Una encuesta activa |
-| POST | `/api/encuestas/:id/votar` | Votante | Registra un voto |
-| GET | `/api/admin/encuestas` | Admin | Todas las encuestas |
-| POST | `/api/admin/encuestas` | Admin | Crea una encuesta con sus preguntas |
-| PATCH | `/api/admin/encuestas/:id` | Admin | Abre o cierra (`{ "activa": true/false }`) |
-| DELETE | `/api/admin/encuestas/:id` | Admin | Elimina una encuesta |
-| GET | `/api/admin/encuestas/:id/resultados` | Admin | Conteo de votos por opción |
-| GET | `/api/admin/auditoria` | Admin | Historial. Filtros: `?accion=`, `?resultado=`, `?limite=` |
+| GET | `/api/health` | Público | Estado |
+| POST | `/api/auth/login` | Público | `{email, password}` → `{accessToken, expiraEn, admin}` + cookie |
+| POST | `/api/auth/refresh` | Cookie | Rota el refresh y entrega un access nuevo |
+| POST | `/api/auth/logout` | Cookie | Cierra la sesión actual |
+| POST | `/api/auth/logout-todas` | Admin | Cierra todas las sesiones del admin |
+| GET | `/api/auth/yo` | Admin | Perfil |
+| GET | `/api/encuestas` | Público | Encuestas activas |
+| GET | `/api/encuestas/:id` | Público | Una encuesta activa |
+| POST | `/api/encuestas/:id/token` | Público | Paso 1: `{huella, senales}` → `{token, venceEn}` |
+| POST | `/api/encuestas/:id/votar` | Público | Paso 2: `{token, huella, respuestas}` → `{ok, comprobante}` |
+| GET | `/api/admin/encuestas` | `encuestas:leer` | Las propias (o todas si el rol lo permite) |
+| POST | `/api/admin/encuestas` | `encuestas:crear` | Crea con preguntas y `redes_permitidas` |
+| PATCH | `/api/admin/encuestas/:id` | `encuestas:editar` + dueño | `{activa, version}` |
+| DELETE | `/api/admin/encuestas/:id` | `encuestas:eliminar` + dueño | Elimina (la auditoría se conserva) |
+| GET | `/api/admin/encuestas/:id/resultados` | `resultados:leer` + dueño | Conteo por opción |
+| GET | `/api/admin/auditoria` | `auditoria:leer` | Filtros `?accion=&resultado=&limite=` |
+| GET | `/api/admin/auditoria/verificar` | `auditoria:verificar` | Recalcula la cadena de hashes |
 
-Las rutas de admin llevan el header `Authorization: Bearer <token>`.
+Toda respuesta de error tiene la forma `{ error, codigo, correlationId }`.
+
+| Rol | Puede |
+| --- | --- |
+| `superadmin` | Todo, sobre todas las encuestas, y la auditoría |
+| `admin` | Crear y gestionar **solo sus** encuestas y ver sus resultados |
+| `auditor` | Solo lectura: resultados de todas las encuestas y auditoría |
+
+## Flujo del voto
+
+```mermaid
+sequenceDiagram
+    participant N as Navegador
+    participant API as Backend
+    participant DB as PostgreSQL
+
+    N->>N: Huella = SHA-256(Canvas + WebGL + entorno)
+    N->>API: POST /encuestas/:id/token {huella, senales}
+    API->>API: CIDR (redes permitidas / bloqueadas)
+    API->>DB: ¿Esta huella ya votó?
+    API->>API: Puntaje de riesgo (bot, ráfaga de red)
+    API->>DB: Guarda hash del token (vence en 10 min)
+    API-->>N: {token}
+    N->>API: POST /encuestas/:id/votar {token, huella, respuestas}
+    API->>DB: BEGIN SERIALIZABLE
+    API->>DB: SELECT token FOR UPDATE → marcar usado
+    API->>DB: total_votos + 1 (solo si sigue activa)
+    API->>DB: INSERT voto (unique encuesta+huella) y respuestas
+    API->>DB: conteo_opciones + 1
+    API->>DB: COMMIT (si hay conflicto, reintenta)
+    API-->>N: {ok, comprobante}
+    API--)DB: Auditoría encadenada (cola asíncrona)
+```
 
 ## Estructura
 
 ```
+├── migrations/            # [MIGRACIONES] SQL versionado
 ├── src/
-│   ├── config/        # env.js (variables) y supabase.js (cliente)
-│   ├── routes/        # index.js (público) y admin.routes.js (admin)
-│   ├── controllers/   # Recibe la petición y responde
-│   ├── services/      # Reglas: encuestas, votos, auth y auditoría
-│   ├── middlewares/   # auth (token admin), límite de peticiones, 404 y errores
-│   ├── utils/         # AppError y hashIp
-│   ├── app.js         # Configuración de Express
-│   └── server.js      # Arranque del servidor
-├── supabase/
-│   └── schema.sql     # Tablas, restricciones y RLS
-└── tests/             # node:test + supertest
+│   ├── config/            # env (validado con Zod) y pool/transacciones de PostgreSQL
+│   ├── domain/            # tipos, puertos (interfaces), permisos, reglas anti-fraude y cadena de auditoría
+│   ├── schemas/           # contratos Zod de entrada
+│   ├── repositories/      # SQL (única capa que toca la base)
+│   ├── services/          # reglas de negocio
+│   ├── controllers/       # HTTP → servicio → respuesta
+│   ├── middlewares/       # correlation-id, autenticación/permisos, límite, errores
+│   ├── routes/            # mapa de endpoints
+│   ├── database/          # migrar.ts y crearAdmin.ts
+│   ├── utils/             # CIDR, hash, JWT, cola, logger
+│   ├── contenedor.ts      # inyección de dependencias
+│   ├── app.ts / server.ts
+├── tests/unit/            # algoritmos puros
+└── tests/integracion/     # API completa contra PostgreSQL, incluida la concurrencia
 ```
 
-## Modelo de datos
+## Índice de etiquetas (para buscar con Cmd + F)
 
-```mermaid
-erDiagram
-    ENCUESTAS ||--o{ PREGUNTAS : tiene
-    ENCUESTAS ||--o{ VOTOS : recibe
-    VOTOS ||--o{ RESPUESTAS : contiene
-    PREGUNTAS ||--o{ RESPUESTAS : se_responde_en
+Todo el código está comentado con etiquetas entre corchetes, **sin tildes**. Busca la etiqueta (por ejemplo `[BASE DE DATOS]`) para encontrar todos los lugares relacionados.
 
-    ENCUESTAS {
-        uuid id PK
-        text titulo
-        text descripcion
-        bool activa
-        timestamp created_at
-    }
-    PREGUNTAS {
-        uuid id PK
-        uuid encuesta_id FK
-        text texto
-        jsonb opciones
-        int orden
-    }
-    VOTOS {
-        uuid id PK
-        uuid encuesta_id FK
-        uuid votante_id "UNIQUE con encuesta_id"
-        text ip_hash
-        timestamp created_at
-    }
-    RESPUESTAS {
-        uuid id PK
-        uuid voto_id FK
-        uuid pregunta_id FK
-        text opcion
-    }
-    AUDITORIA {
-        bigint id PK
-        timestamp created_at
-        text accion
-        text entidad
-        text entidad_id
-        text actor "admin | votante | desconocido"
-        text actor_id
-        text ip_hash
-        text resultado "ok | rechazado"
-        jsonb detalle
-    }
-```
-
-`AUDITORIA` no tiene relación con las demás tablas a propósito: si se borra una encuesta, el historial se conserva.
-
-## Flujo del voto (anti-fraude)
-
-```mermaid
-flowchart TD
-    A([Votante envía voto]) --> B{Límite de peticiones<br/>20 por minuto por IP}
-    B -- Pasa --> C{votante_id es UUID?}
-    B -- Excedido --> X1[/429 Demasiadas peticiones/]
-    C -- No --> R1[/400 Identificador no válido/]
-    C -- Sí --> D{Encuesta existe<br/>y está activa?}
-    D -- No --> R2[/404 Encuesta no encontrada/]
-    D -- Sí --> E{Cada pregunta respondida<br/>una vez con opción válida?}
-    E -- No --> R3[/400 Motivo específico/]
-    E -- Sí --> F[Insertar fila en VOTOS]
-    F --> G{¿Ya existe voto de<br/>este votante?<br/>unique en la base}
-    G -- Sí --> R4[/409 Ya votaste/]
-    G -- No --> H[Insertar RESPUESTAS]
-    H --> I{¿Se guardaron?}
-    I -- No --> J[Borrar el voto<br/>para reintentar] --> X2[/500 Error/]
-    I -- Sí --> OK[/201 ok: true/]
-
-    R1 & R2 & R3 & R4 --> LOG1[(AUDITORIA<br/>votar · rechazado · motivo)]
-    OK --> LOG2[(AUDITORIA<br/>votar · ok)]
-```
-
-Cada intento queda en `AUDITORIA`, aceptado o rechazado, con el motivo.
-
-## Flujo de login de admin
-
-```mermaid
-sequenceDiagram
-    participant A as Admin (front)
-    participant API as Backend
-    participant DB as Supabase
-
-    A->>API: POST /api/auth/admin {password}
-    API->>API: Límite de peticiones por IP
-    alt Clave incorrecta
-        API->>DB: AUDITORIA login_admin · rechazado
-        API-->>A: 401 Clave incorrecta
-    else Clave correcta
-        API->>API: Genera token aleatorio (vence en 8 h)
-        API->>DB: AUDITORIA login_admin · ok
-        API-->>A: 200 {token}
-    end
-
-    A->>API: GET /api/admin/... con Authorization: Bearer token
-    API->>API: requireAdmin revisa el token
-    alt Token válido
-        API->>DB: Consulta
-        API-->>A: 200 datos
-    else Sin token o vencido
-        API-->>A: 401 No autorizado
-    end
-```
-
-## Reglas anti-fraude
-
-| Regla | Dónde se aplica |
+| Etiqueta | Qué encuentras |
 | --- | --- |
-| Un voto por votante y por encuesta | Restricción `unique (encuesta_id, votante_id)` en la base y revisión en el código (409) |
-| Cada pregunta se responde una vez, con una opción válida | `validarRespuestas` en `services/votos.service.js` |
-| Solo se vota en encuestas activas | `obtenerEncuesta` con `soloActiva` |
-| Límite de intentos por IP | `limitarPeticiones` en `routes/index.js` (login y votos) |
-| La IP no se guarda en claro | `hashIp` (SHA-256 con sal) |
-| El front no puede leer ni escribir la base directamente | RLS activado sin políticas en `schema.sql` |
-| Todo intento queda registrado | `registrar` en `services/auditoria.service.js` |
+| `[BASE DE DATOS]` | Tablas, consultas y conexión |
+| `[MIGRACIONES]` | Migraciones y superadmin inicial |
+| `[TRANSACCION]` | `BEGIN`/`COMMIT` y reintentos |
+| `[BLOQUEO PESIMISTA]` / `[BLOQUEO OPTIMISTA]` | `FOR UPDATE`, candados y columna `version` |
+| `[AUTENTICACION]` | Login, logout y middleware de sesión |
+| `[TOKEN ACCESO]` / `[TOKEN REFRESCO]` | JWT, cookie, rotación y revocación |
+| `[ROLES Y PERMISOS]` / `[PROPIEDAD DEL RECURSO]` | RBAC y “la encuesta es tuya” |
+| `[VALIDACION]` | Esquemas Zod |
+| `[SEGURIDAD]` | Hashes, cabeceras, cookies, XSS |
+| `[ANTI-FRAUDE]` / `[HUELLA DIGITAL]` / `[CIDR]` / `[TOKEN DE VOTO]` | Reglas del proyecto #18 |
+| `[TABULACION]` | Conteo de votos |
+| `[AUDITORIA]` | Bitácora encadenada y verificación |
+| `[COLA ASINCRONA]` | Cola en memoria y limpieza |
+| `[LOGS]` / `[CORRELATION ID]` / `[ERRORES]` | Resiliencia y trazabilidad |
+| `[LIMITE DE PETICIONES]` | Rate limiting |
+| `[RUTAS]` / `[CONTROLADOR]` / `[SERVICIO]` / `[REPOSITORIO]` | Capas de la arquitectura |
+| `[CONFIGURACION]` / `[PRUEBAS]` / `[TIPOS]` | Entorno, pruebas y tipos |
 
-**Limitación conocida:** el identificador del votante vive en el navegador. Si alguien borra el dato o usa otro navegador, puede volver a votar. El hash de IP no basta para bloquearlo, porque varias personas pueden compartir la misma IP (por ejemplo, el wifi de un salón). Por eso la auditoría y el límite de peticiones son las defensas principales.
+## Despliegue (Vercel)
 
-**Otra limitación:** el límite de peticiones vive en memoria de cada instancia. En Vercel cada instancia lo cuenta por separado, así que es una protección básica, no estricta. Las sesiones de admin sí se guardan en Supabase (tabla `sesiones_admin`, con el hash del token).
+`vercel.json` compila con `npm run build` y sirve `api/index.js` (que usa `dist/`). En Vercel configura las variables de `.env.example` con `NODE_ENV=production`, `COOKIE_SECURE=true` y `TRUST_PROXY=1`, y ejecuta `npm run migrar` contra la base de producción antes del primer uso.
 
-## Auditoría
+## Limitaciones conocidas
 
-Se registra cada acción:
-
-| Acción | Actor | Cuándo |
-| --- | --- | --- |
-| `login_admin` | admin o desconocido | Cada intento de login |
-| `crear_encuesta` | admin | Al crear una encuesta |
-| `cerrar_encuesta` / `abrir_encuesta` | admin | Al cambiar `activa` |
-| `eliminar_encuesta` | admin | Al borrar una encuesta |
-| `votar` | votante | Cada voto aceptado (`ok`) o rechazado (`rechazado`, con motivo) |
+- **Huella de dispositivo:** dos equipos idénticos (mismo modelo, sistema y navegador, por ejemplo una sala de cómputo) pueden producir la misma huella y solo uno podrá votar. Cambiar de navegador cambia la huella. Por eso hay capas adicionales: CIDR, puntaje de riesgo y auditoría.
+- **Colas y límite de peticiones en memoria:** en serverless cada instancia tiene los suyos. Con Redis serían globales y persistentes.
