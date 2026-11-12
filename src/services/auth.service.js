@@ -1,11 +1,9 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { env } from '../config/env.js';
-import { getSupabase } from '../config/supabase.js';
+import { query } from '../config/db.js';
 import { AppError } from '../utils/AppError.js';
 import { registrar } from './auditoria.service.js';
 
-// las sesiones de admin viven en Supabase (tabla sesiones_admin) para que funcionen en Vercel,
-// donde cada peticion puede caer en una instancia distinta. Solo guardamos el hash del token.
 const hashToken = (token) => createHash('sha256').update(token).digest('hex');
 
 const coinciden = (a, b) => {
@@ -23,10 +21,16 @@ export const loginAdmin = async (password, ipHash) => {
   }
 
   const token = randomBytes(32).toString('hex');
-  const { error } = await getSupabase()
-    .from('sesiones_admin')
-    .insert({ token_hash: hashToken(token), vence_at: new Date(Date.now() + env.sesionAdminMs).toISOString() });
-  if (error) throw new AppError(error.message, 500);
+  const venceAt = new Date(Date.now() + env.sesionAdminMs).toISOString();
+
+  try {
+    await query(
+      `INSERT INTO sesiones_admin (token_hash, vence_at) VALUES ($1, $2)`,
+      [hashToken(token), venceAt]
+    );
+  } catch (err) {
+    throw new AppError(err.message, 500);
+  }
 
   await registrar({ accion: 'login_admin', actor: 'admin', ipHash });
   return { token };
@@ -35,12 +39,14 @@ export const loginAdmin = async (password, ipHash) => {
 export const validarToken = async (token) => {
   if (!token) return false;
 
-  const { data, error } = await getSupabase()
-    .from('sesiones_admin')
-    .select('vence_at')
-    .eq('token_hash', hashToken(token))
-    .maybeSingle();
-  if (error) throw new AppError(error.message, 500);
-  if (!data) return false;
-  return new Date(data.vence_at) > new Date();
+  try {
+    const { rows } = await query(
+      `SELECT vence_at FROM sesiones_admin WHERE token_hash = $1 LIMIT 1`,
+      [hashToken(token)]
+    );
+    if (!rows.length) return false;
+    return new Date(rows[0].vence_at) > new Date();
+  } catch (err) {
+    throw new AppError(err.message, 500);
+  }
 };

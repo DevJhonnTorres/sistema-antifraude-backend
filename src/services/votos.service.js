@@ -1,4 +1,4 @@
-import { getSupabase } from '../config/supabase.js';
+import { pool, query } from '../config/db.js';
 import { AppError } from '../utils/AppError.js';
 import { registrar } from './auditoria.service.js';
 import { obtenerEncuesta } from './encuestas.service.js';
@@ -48,65 +48,89 @@ export const votar = async (encuestaId, { votante_id, respuestas } = {}, ipHash)
   const motivoRechazo = validarRespuestas(encuesta.preguntas, respuestas);
   if (motivoRechazo) await rechazar(motivoRechazo, 400);
 
-  // la base tambien impide dos votos del mismo votante (unique en votos)
-  const db = getSupabase();
-  const { data: voto, error: errorVoto } = await db
-    .from('votos')
-    .insert({ encuesta_id: encuesta.id, votante_id, ip_hash: ipHash })
-    .select('id')
-    .single();
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    let votoId;
+    try {
+      const { rows } = await client.query(
+        `INSERT INTO votos (encuesta_id, votante_id, ip_hash) VALUES ($1, $2, $3) RETURNING id`,
+        [encuesta.id, votante_id, ipHash]
+      );
+      votoId = rows[0].id;
+    } catch (err) {
+      if (err.code === '23505') {
+        await client.query('ROLLBACK');
+        return await rechazar('Ya votaste en esta encuesta', 409);
+      }
+      throw err;
+    }
 
-  if (errorVoto) {
-    if (errorVoto.code === '23505') await rechazar('Ya votaste en esta encuesta', 409);
-    throw new AppError(errorVoto.message, 500);
+    for (const r of respuestas) {
+      await client.query(
+        `INSERT INTO respuestas (voto_id, pregunta_id, opcion) VALUES ($1, $2, $3)`,
+        [votoId, r.pregunta_id, r.opcion]
+      );
+    }
+
+    await client.query('COMMIT');
+
+    await registrar({
+      accion: 'votar',
+      entidad: 'encuesta',
+      entidadId: encuesta.id,
+      actor: 'votante',
+      actorId: votante_id,
+      ipHash,
+      detalle: { voto_id: votoId },
+    });
+
+    return { ok: true };
+  } catch (err) {
+    await client.query('ROLLBACK');
+    if (err instanceof AppError) throw err;
+    throw new AppError(err.message, 500);
+  } finally {
+    client.release();
   }
-
-  const filas = respuestas.map((r) => ({ voto_id: voto.id, pregunta_id: r.pregunta_id, opcion: r.opcion }));
-  const { error: errorRespuestas } = await db.from('respuestas').insert(filas);
-  if (errorRespuestas) {
-    // si falla guardar las respuestas, borramos el voto para que pueda intentarlo otra vez
-    await db.from('votos').delete().eq('id', voto.id);
-    throw new AppError(errorRespuestas.message, 500);
-  }
-
-  await registrar({
-    accion: 'votar',
-    entidad: 'encuesta',
-    entidadId: encuesta.id,
-    actor: 'votante',
-    actorId: votante_id,
-    ipHash,
-    detalle: { voto_id: voto.id },
-  });
-
-  return { ok: true };
 };
 
 export const obtenerResultados = async (encuestaId) => {
   const encuesta = await obtenerEncuesta(encuestaId);
-  const db = getSupabase();
 
-  const [{ count, error: errorTotal }, { data: respuestas, error: errorRespuestas }] = await Promise.all([
-    db.from('votos').select('id', { count: 'exact', head: true }).eq('encuesta_id', encuestaId),
-    db.from('respuestas').select('pregunta_id, opcion, votos!inner(encuesta_id)').eq('votos.encuesta_id', encuestaId),
-  ]);
-  if (errorTotal || errorRespuestas) throw new AppError((errorTotal || errorRespuestas).message, 500);
+  try {
+    const { rows: votosCountRows } = await query(
+      `SELECT count(*)::int AS total FROM votos WHERE encuesta_id = $1`,
+      [encuestaId]
+    );
+    const totalVotos = votosCountRows[0]?.total ?? 0;
 
-  // cuenta cuantas veces se eligio cada opcion de cada pregunta
-  const conteo = {};
-  for (const r of respuestas) {
-    conteo[r.pregunta_id] ??= {};
-    conteo[r.pregunta_id][r.opcion] = (conteo[r.pregunta_id][r.opcion] ?? 0) + 1;
+    const { rows: respuestasRows } = await query(
+      `SELECT r.pregunta_id, r.opcion
+       FROM respuestas r
+       JOIN votos v ON v.id = r.voto_id
+       WHERE v.encuesta_id = $1`,
+      [encuestaId]
+    );
+
+    const conteo = {};
+    for (const r of respuestasRows) {
+      conteo[r.pregunta_id] ??= {};
+      conteo[r.pregunta_id][r.opcion] = (conteo[r.pregunta_id][r.opcion] ?? 0) + 1;
+    }
+
+    return {
+      id: encuesta.id,
+      titulo: encuesta.titulo,
+      total_votos: totalVotos,
+      preguntas: encuesta.preguntas.map((pregunta) => ({
+        id: pregunta.id,
+        texto: pregunta.texto,
+        conteo: Object.fromEntries(pregunta.opciones.map((o) => [o, conteo[pregunta.id]?.[o] ?? 0])),
+      })),
+    };
+  } catch (err) {
+    if (err instanceof AppError) throw err;
+    throw new AppError(err.message, 500);
   }
-
-  return {
-    id: encuesta.id,
-    titulo: encuesta.titulo,
-    total_votos: count ?? 0,
-    preguntas: encuesta.preguntas.map((pregunta) => ({
-      id: pregunta.id,
-      texto: pregunta.texto,
-      conteo: Object.fromEntries(pregunta.opciones.map((o) => [o, conteo[pregunta.id]?.[o] ?? 0])),
-    })),
-  };
 };

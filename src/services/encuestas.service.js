@@ -1,4 +1,4 @@
-import { getSupabase } from '../config/supabase.js';
+import { pool, query } from '../config/db.js';
 import { AppError } from '../utils/AppError.js';
 import { registrar } from './auditoria.service.js';
 
@@ -6,33 +6,65 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const esUuid = (id) => typeof id === 'string' && UUID.test(id);
 
-const tabla = () => getSupabase().from('encuestas');
-
 export const listarEncuestas = async ({ soloActivas = false } = {}) => {
-  let consulta = tabla()
-    .select('*, preguntas(*)')
-    .order('created_at', { ascending: false })
-    .order('orden', { referencedTable: 'preguntas' });
-
-  if (soloActivas) consulta = consulta.eq('activa', true);
-
-  const { data, error } = await consulta;
-  if (error) throw new AppError(error.message, 500);
-  return data;
+  try {
+    const sql = `
+      SELECT e.*,
+        COALESCE(
+          json_agg(
+            json_build_object(
+              'id', p.id,
+              'encuesta_id', p.encuesta_id,
+              'texto', p.texto,
+              'opciones', p.opciones,
+              'orden', p.orden
+            ) ORDER BY p.orden
+          ) FILTER (WHERE p.id IS NOT NULL), '[]'::json
+        ) AS preguntas
+      FROM encuestas e
+      LEFT JOIN preguntas p ON p.encuesta_id = e.id
+      ${soloActivas ? 'WHERE e.activa = true' : ''}
+      GROUP BY e.id
+      ORDER BY e.created_at DESC
+    `;
+    const { rows } = await query(sql);
+    return rows;
+  } catch (err) {
+    throw new AppError(err.message, 500);
+  }
 };
 
 export const obtenerEncuesta = async (id, { soloActiva = false } = {}) => {
   if (!esUuid(id)) throw new AppError('Encuesta no encontrada', 404);
 
-  const { data, error } = await tabla()
-    .select('*, preguntas(*)')
-    .eq('id', id)
-    .order('orden', { referencedTable: 'preguntas' })
-    .maybeSingle();
-
-  if (error) throw new AppError(error.message, 500);
-  if (!data || (soloActiva && !data.activa)) throw new AppError('Encuesta no encontrada', 404);
-  return data;
+  try {
+    const sql = `
+      SELECT e.*,
+        COALESCE(
+          json_agg(
+            json_build_object(
+              'id', p.id,
+              'encuesta_id', p.encuesta_id,
+              'texto', p.texto,
+              'opciones', p.opciones,
+              'orden', p.orden
+            ) ORDER BY p.orden
+          ) FILTER (WHERE p.id IS NOT NULL), '[]'::json
+        ) AS preguntas
+      FROM encuestas e
+      LEFT JOIN preguntas p ON p.encuesta_id = e.id
+      WHERE e.id = $1 ${soloActiva ? 'AND e.activa = true' : ''}
+      GROUP BY e.id
+    `;
+    const { rows } = await query(sql, [id]);
+    if (!rows.length || (soloActiva && !rows[0].activa)) {
+      throw new AppError('Encuesta no encontrada', 404);
+    }
+    return rows[0];
+  } catch (err) {
+    if (err instanceof AppError) throw err;
+    throw new AppError(err.message, 500);
+  }
 };
 
 // revisa los datos antes de guardar: titulo, preguntas y al menos dos opciones por pregunta
@@ -61,61 +93,79 @@ const validarEncuesta = ({ titulo, descripcion, preguntas }) => {
 export const crearEncuesta = async (datos, ipHash) => {
   validarEncuesta(datos);
 
-  const { data: encuesta, error } = await tabla()
-    .insert({ titulo: datos.titulo.trim(), descripcion: datos.descripcion?.trim() ?? '' })
-    .select()
-    .single();
-  if (error) throw new AppError(error.message, 500);
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const { rows } = await client.query(
+      `INSERT INTO encuestas (titulo, descripcion) VALUES ($1, $2) RETURNING *`,
+      [datos.titulo.trim(), datos.descripcion?.trim() ?? '']
+    );
+    const encuesta = rows[0];
 
-  const filas = datos.preguntas.map((pregunta, orden) => ({
-    encuesta_id: encuesta.id,
-    texto: pregunta.texto.trim(),
-    opciones: pregunta.opciones.map((o) => o.trim()),
-    orden,
-  }));
+    for (let orden = 0; orden < datos.preguntas.length; orden++) {
+      const pregunta = datos.preguntas[orden];
+      await client.query(
+        `INSERT INTO preguntas (encuesta_id, texto, opciones, orden) VALUES ($1, $2, $3, $4)`,
+        [
+          encuesta.id,
+          pregunta.texto.trim(),
+          JSON.stringify(pregunta.opciones.map((o) => o.trim())),
+          orden,
+        ]
+      );
+    }
 
-  const { error: errorPreguntas } = await getSupabase().from('preguntas').insert(filas);
-  if (errorPreguntas) {
-    // si las preguntas fallan, borramos la encuesta para no dejar una a medias
-    await tabla().delete().eq('id', encuesta.id);
-    throw new AppError(errorPreguntas.message, 500);
+    await client.query('COMMIT');
+
+    await registrar({
+      accion: 'crear_encuesta',
+      entidad: 'encuesta',
+      entidadId: encuesta.id,
+      actor: 'admin',
+      ipHash,
+      detalle: { titulo: encuesta.titulo },
+    });
+
+    return obtenerEncuesta(encuesta.id);
+  } catch (err) {
+    await client.query('ROLLBACK');
+    if (err instanceof AppError) throw err;
+    throw new AppError(err.message, 500);
+  } finally {
+    client.release();
   }
-
-  await registrar({
-    accion: 'crear_encuesta',
-    entidad: 'encuesta',
-    entidadId: encuesta.id,
-    actor: 'admin',
-    ipHash,
-    detalle: { titulo: encuesta.titulo },
-  });
-
-  return obtenerEncuesta(encuesta.id);
 };
 
 export const cambiarEstadoEncuesta = async (id, activa, ipHash) => {
   if (typeof activa !== 'boolean') throw new AppError('Indica activa: true o false', 400);
   await obtenerEncuesta(id);
 
-  const { error } = await tabla().update({ activa }).eq('id', id);
-  if (error) throw new AppError(error.message, 500);
+  try {
+    await query(`UPDATE encuestas SET activa = $1 WHERE id = $2`, [activa, id]);
 
-  await registrar({
-    accion: activa ? 'abrir_encuesta' : 'cerrar_encuesta',
-    entidad: 'encuesta',
-    entidadId: id,
-    actor: 'admin',
-    ipHash,
-  });
+    await registrar({
+      accion: activa ? 'abrir_encuesta' : 'cerrar_encuesta',
+      entidad: 'encuesta',
+      entidadId: id,
+      actor: 'admin',
+      ipHash,
+    });
 
-  return obtenerEncuesta(id);
+    return obtenerEncuesta(id);
+  } catch (err) {
+    if (err instanceof AppError) throw err;
+    throw new AppError(err.message, 500);
+  }
 };
 
 export const eliminarEncuesta = async (id, ipHash) => {
   await obtenerEncuesta(id);
 
-  const { error } = await tabla().delete().eq('id', id);
-  if (error) throw new AppError(error.message, 500);
-
-  await registrar({ accion: 'eliminar_encuesta', entidad: 'encuesta', entidadId: id, actor: 'admin', ipHash });
+  try {
+    await query(`DELETE FROM encuestas WHERE id = $1`, [id]);
+    await registrar({ accion: 'eliminar_encuesta', entidad: 'encuesta', entidadId: id, actor: 'admin', ipHash });
+  } catch (err) {
+    if (err instanceof AppError) throw err;
+    throw new AppError(err.message, 500);
+  }
 };

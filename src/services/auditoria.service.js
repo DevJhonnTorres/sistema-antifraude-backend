@@ -1,4 +1,4 @@
-import { getSupabase } from '../config/supabase.js';
+import { query } from '../config/db.js';
 import { AppError } from '../utils/AppError.js';
 
 // guarda un registro de auditoria. Si falla, no tumba la accion principal, solo lo avisa en consola
@@ -13,33 +13,40 @@ export const registrar = async ({
   detalle = {},
 }) => {
   try {
-    const { error } = await getSupabase().from('auditoria').insert({
-      accion,
-      entidad,
-      entidad_id: entidadId,
-      actor,
-      actor_id: actorId,
-      ip_hash: ipHash,
-      resultado,
-      detalle,
-    });
-    if (error) console.error('No se pudo registrar auditoria:', error.message);
+    await query(
+      `INSERT INTO auditoria (accion, entidad, entidad_id, actor, actor_id, ip_hash, resultado, detalle)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+      [accion, entidad, entidadId, actor, actorId, ipHash, resultado, JSON.stringify(detalle)]
+    );
   } catch (err) {
     console.error('No se pudo registrar auditoria:', err.message);
   }
 };
 
 export const listarAuditoria = async ({ accion, resultado, limite = 100 } = {}) => {
-  let consulta = getSupabase()
-    .from('auditoria')
-    .select('*')
-    .order('created_at', { ascending: false })
-    .limit(Math.min(Number(limite) || 100, 500));
+  const params = [];
+  const where = [];
 
-  if (accion) consulta = consulta.eq('accion', accion);
-  if (resultado) consulta = consulta.eq('resultado', resultado);
+  if (accion) {
+    params.push(accion);
+    where.push(`accion = $${params.length}`);
+  }
+  if (resultado) {
+    params.push(resultado);
+    where.push(`resultado = $${params.length}`);
+  }
 
-  const { data, error } = await consulta;
-  if (error) throw new AppError(error.message, 500);
-  return data;
+  const whereClause = where.length ? `WHERE ${where.join(' AND ')}` : '';
+  params.push(Math.min(Number(limite) || 100, 500));
+  const limitClause = `LIMIT $${params.length}`;
+
+  try {
+    const { rows } = await query(
+      `SELECT * FROM auditoria ${whereClause} ORDER BY created_at DESC ${limitClause}`,
+      params
+    );
+    return rows;
+  } catch (err) {
+    throw new AppError(err.message, 500);
+  }
 };
