@@ -57,8 +57,9 @@ export class EncuestasRepositorio implements EncuestasRepo {
   // [TRANSACCION] se llama dentro de una transaccion: encuesta + preguntas + conteos en cero
   async crear(tx: Ejecutor, datos: NuevaEncuesta, creadoPor: string): Promise<string> {
     const { rows } = await tx.query<{ id: string }>(
-      `INSERT INTO encuestas (titulo, descripcion, redes_permitidas, creado_por) VALUES ($1, $2, $3, $4) RETURNING id`,
-      [datos.titulo, datos.descripcion, datos.redes_permitidas, creadoPor],
+      // [CAMPO NOMBRE] se guarda junto al titulo
+      `INSERT INTO encuestas (titulo, nombre, descripcion, redes_permitidas, creado_por) VALUES ($1, $2, $3, $4, $5) RETURNING id`,
+      [datos.titulo, datos.nombre, datos.descripcion, datos.redes_permitidas, creadoPor],
     );
     const encuestaId = rows[0]?.id;
     if (!encuestaId) throw new Error('No se pudo crear la encuesta');

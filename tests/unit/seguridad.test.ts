@@ -142,6 +142,14 @@ describe('[VALIDACION] esquemas Zod', () => {
       false,
     );
   });
+  // [CAMPO NOMBRE] el nombre debe tener entre 3 y 15 caracteres
+  test('crear encuesta: nombre entre 3 y 15 caracteres', () => {
+    const base = { titulo: 'Delegado 2026', preguntas: [{ texto: 'a', opciones: ['x', 'y'] }] };
+    assert.equal(crearEncuestaSchema.safeParse({ ...base, nombre: 'ab' }).success, false);
+    assert.equal(crearEncuestaSchema.safeParse({ ...base, nombre: 'a'.repeat(16) }).success, false);
+    assert.equal(crearEncuestaSchema.safeParse({ ...base }).success, false);
+    assert.equal(crearEncuestaSchema.safeParse({ ...base, nombre: 'Delegado' }).success, true);
+  });
   test('votar: exige huella SHA-256 y token de 43 caracteres', () => {
     const r = votarSchema.safeParse({ token: 'corto', huella: 'xyz', respuestas: [] });
     assert.equal(r.success, false);

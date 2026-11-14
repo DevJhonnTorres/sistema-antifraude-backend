@@ -40,6 +40,8 @@ const preguntaSchema = z
 
 export const crearEncuestaSchema = z.object({
   titulo: textoSeguro(1, 200),
+  // [VALIDACION] [CAMPO NOMBRE] entre 3 y 15 caracteres, sin < ni >
+  nombre: textoSeguro(3, 15),
   descripcion: z.union([textoSeguro(0, 1000), z.literal('')]).default(''),
   // [CIDR] redes desde las que se permite votar; vacio = cualquier red
   redes_permitidas: z

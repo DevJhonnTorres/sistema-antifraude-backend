@@ -45,7 +45,7 @@ const crearEncuesta = async (token: string, extra: Record<string, unknown> = {})
   const res = await request(app)
     .post('/api/admin/encuestas')
     .set('Authorization', `Bearer ${token}`)
-    .send({ titulo: 'Delegado 2026', preguntas: [{ texto: 'Candidato', opciones: ['Ana', 'Luis'] }], ...extra });
+    .send({ titulo: 'Delegado 2026', nombre: 'Delegado', preguntas: [{ texto: 'Candidato', opciones: ['Ana', 'Luis'] }], ...extra });
   assert.equal(res.status, 201, JSON.stringify(res.body));
   return res.body as EncuestaApi;
 };

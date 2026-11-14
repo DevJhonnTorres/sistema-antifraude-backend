@@ -45,6 +45,7 @@ export interface Encuesta {
   id: string;
   titulo: string;
   descripcion: string;
+  nombre: string;
   activa: boolean;
   creado_por: string | null;
   redes_permitidas: string[];
@@ -62,6 +63,7 @@ export interface EncuestaConPreguntas extends Encuesta {
 export interface NuevaEncuesta {
   titulo: string;
   descripcion: string;
+  nombre: string;
   redes_permitidas: string[];
   preguntas: { texto: string; opciones: string[] }[];
 }
