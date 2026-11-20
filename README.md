@@ -2,6 +2,8 @@
 
 API REST en **Node.js + Express + TypeScript (estricto, sin `any`)** para el proyecto **#18 – Sistema de Encuestas Anti-Fraude con Auditoría**: huella de dispositivo (Canvas, WebGL, red), validación CIDR, tokens criptográficos de un solo uso y tabulación atómica serializable. La consume el frontend [sistema-antifraude-front-](https://github.com/DevJhonnTorres/sistema-antifraude-front-).
 
+> **¿Quieres modificar algo?** Lee la [GUIA-DE-CAMBIOS.md](./GUIA-DE-CAMBIOS.md): explica la arquitectura y trae recetas paso a paso (agregar un campo, un endpoint, un rol, cambiar tiempos de token, reglas anti-fraude, etc.).
+
 ## Puesta en marcha
 
 ```bash
@@ -147,10 +149,14 @@ Todo el código está comentado con etiquetas entre corchetes, **sin tildes**. B
 | `[TABULACION]` | Conteo de votos |
 | `[AUDITORIA]` | Bitácora encadenada y verificación |
 | `[COLA ASINCRONA]` | Cola en memoria y limpieza |
-| `[LOGS]` / `[CORRELATION ID]` / `[ERRORES]` | Resiliencia y trazabilidad |
+| `[LOGS]` / `[CORRELATION ID]` / `[ERRORES]` / `[RESILIENCIA]` | Resiliencia y trazabilidad |
 | `[LIMITE DE PETICIONES]` | Rate limiting |
 | `[RUTAS]` / `[CONTROLADOR]` / `[SERVICIO]` / `[REPOSITORIO]` | Capas de la arquitectura |
 | `[CONFIGURACION]` / `[PRUEBAS]` / `[TIPOS]` | Entorno, pruebas y tipos |
+| `[SQL]` | Cada consulta SQL explicada en `repositories/*` (tabla, candado, índice) |
+| `[NUEVO ENDPOINT]` | Receta para agregar un endpoint (en `routes/index.ts`) |
+| `[CAMPO NOMBRE]` | Ejemplo real de un campo agregado a la encuesta (migración `002`, Zod, repositorio, formulario) |
+| `[ARQUITECTURA]` | Puertos (interfaces) y composición de dependencias |
 
 ## Despliegue (Vercel)
 

@@ -1,10 +1,36 @@
 // =====================================================================
-// [TIPOS] Modelos del dominio (como vienen de la base de datos)
+// [TIPOS] [BASE DE DATOS] Modelos del dominio (como vienen de la base de datos)
+//
+// QUE HACE: define las interfaces TypeScript que representan las filas de las
+// tablas y los datos que viajan entre capas. Los nombres de campo en
+// snake_case (password_hash, created_at) son IGUALES a las columnas SQL.
+// COMO FUNCIONA:
+//   1) Cada interfaz refleja una tabla de migrations/001_*.sql (+ 002).
+//   2) Los repositorios devuelven estos tipos al leer con pg.
+//   3) Los servicios y controladores los usan para tipar su logica.
+//   4) Los tipos "Nuevo..." son datos ya validados por Zod listos para guardar.
+// QUIEN LO USA: casi todo el backend: domain/*.ts, repositories/*.ts,
+//   services/*.ts, controllers/*.ts, middlewares/autenticacion.ts y
+//   types/express.d.ts. Las tablas estan documentadas en src/database/migrar.ts.
+// SI QUIERES CAMBIAR ALGO:
+//   - Para agregar una columna a una tabla -> crea migrations/00N_nombre.sql
+//     (nunca edites una migracion ya aplicada; ver src/database/migrar.ts),
+//     agrega el campo a la interfaz de aqui, al SELECT/INSERT del repositorio
+//     correspondiente (src/repositories/*.repository.ts) y, si el usuario la
+//     envia, al esquema de src/schemas/index.ts. Si el frontend la muestra,
+//     tambien frontend/src/types/api.
+//   - Para agregar un rol -> `Rol` aqui, PERMISOS_POR_ROL en
+//     domain/permisos.ts y el check de la tabla administradores (migracion nueva).
+//   - Para agregar un tipo de actor o resultado de auditoria ->
+//     `ActorAuditoria` / `ResultadoAuditoria` aqui y el check
+//     `resultado in (...)` de la tabla auditoria (migracion nueva).
 // =====================================================================
 
+/** [ROLES Y PERMISOS] Rol: roles posibles de un administrador (debe coincidir con el check `rol` de la tabla administradores). */
 // [ROLES Y PERMISOS] roles posibles de un administrador
 export type Rol = 'superadmin' | 'admin' | 'auditor';
 
+/** [BASE DE DATOS] Administrador: fila de `administradores`. password_hash es bcrypt, nunca se devuelve al cliente. */
 export interface Administrador {
   id: string;
   email: string;
@@ -15,6 +41,10 @@ export interface Administrador {
   created_at: Date;
 }
 
+/**
+ * [AUTENTICACION] UsuarioAutenticado: identidad que sale del access token (JWT: sub, rol, sid).
+ * Lo deja el middleware `crearAutenticar` en req.usuario (ver types/express.d.ts).
+ */
 // [AUTENTICACION] lo que el middleware deja en req.usuario despues de validar el token
 export interface UsuarioAutenticado {
   id: string;
@@ -22,6 +52,7 @@ export interface UsuarioAutenticado {
   sesionId: string;
 }
 
+/** [TOKEN REFRESCO] Sesion: fila de `sesiones`. Solo guarda el HASH del refresh token; familia_id agrupa las rotaciones de un login. */
 // [TOKEN REFRESCO] fila de la tabla sesiones
 export interface Sesion {
   id: string;
@@ -33,6 +64,7 @@ export interface Sesion {
   motivo_revocacion: string | null;
 }
 
+/** [BASE DE DATOS] Pregunta: fila de `preguntas`; `opciones` es un arreglo JSON de textos. */
 export interface Pregunta {
   id: string;
   encuesta_id: string;
@@ -41,6 +73,11 @@ export interface Pregunta {
   orden: number;
 }
 
+/**
+ * [BASE DE DATOS] Encuesta: fila de `encuestas`.
+ * creado_por = duenio ([PROPIEDAD DEL RECURSO]); redes_permitidas = CIDR permitidos ([CIDR]);
+ * version = control de concurrencia ([BLOQUEO OPTIMISTA]); total_votos = contador ([TABULACION]).
+ */
 export interface Encuesta {
   id: string;
   titulo: string;
@@ -55,10 +92,15 @@ export interface Encuesta {
   updated_at: Date;
 }
 
+/** [BASE DE DATOS] EncuestaConPreguntas: encuesta + sus preguntas (lo que devuelve EncuestasRepo). */
 export interface EncuestaConPreguntas extends Encuesta {
   preguntas: Pregunta[];
 }
 
+/**
+ * [VALIDACION] NuevaEncuesta: datos ya validados por Zod para crear una encuesta.
+ * SI QUIERES CAMBIAR: agrega el campo aqui, a `crearEncuestaSchema` (schemas/index.ts) y a EncuestasRepositorio.crear.
+ */
 // [VALIDACION] datos ya validados por Zod para crear una encuesta
 export interface NuevaEncuesta {
   titulo: string;
@@ -68,6 +110,7 @@ export interface NuevaEncuesta {
   preguntas: { texto: string; opciones: string[] }[];
 }
 
+/** [TOKEN DE VOTO] TokenVoto: fila de `tokens_voto` (un solo uso: usado_at != null => ya no sirve). */
 // [TOKEN DE VOTO] fila de tokens_voto
 export interface TokenVoto {
   id: string;
@@ -78,10 +121,12 @@ export interface TokenVoto {
   usado_at: Date | null;
 }
 
+/** [AUDITORIA] ResultadoAuditoria / ActorAuditoria: valores permitidos (el primero coincide con el check SQL de `auditoria.resultado`). */
 // [AUDITORIA]
 export type ResultadoAuditoria = 'ok' | 'rechazado' | 'error';
 export type ActorAuditoria = 'superadmin' | 'admin' | 'auditor' | 'votante' | 'desconocido' | 'sistema';
 
+/** [AUDITORIA] NuevoRegistroAuditoria: lo que un servicio pasa a `auditoria.registrar(...)`; el hash se calcula despues (domain/cadenaAuditoria.ts). */
 export interface NuevoRegistroAuditoria {
   accion: string;
   entidad: string | null;
@@ -94,6 +139,7 @@ export interface NuevoRegistroAuditoria {
   correlationId: string | null;
 }
 
+/** [AUDITORIA] RegistroAuditoria: fila de `auditoria` ya guardada, con hash_anterior y hash de la cadena. */
 export interface RegistroAuditoria {
   id: string;
   created_at: Date;
@@ -110,6 +156,7 @@ export interface RegistroAuditoria {
   hash: string;
 }
 
+/** [AUDITORIA] FiltroAuditoria: filtros de la consulta (los valida `filtroAuditoriaSchema` en schemas/index.ts; limite 1-500). */
 export interface FiltroAuditoria {
   accion?: string | undefined;
   resultado?: ResultadoAuditoria | undefined;
